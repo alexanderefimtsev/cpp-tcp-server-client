@@ -1,0 +1,135 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build All (Linux)",
+            "type": "process",
+            "command": "/usr/bin/cmake",
+            "args": [
+                "--build",
+                "build/linux"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "dependsOn": "Configure CMake",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "Build Server (Linux)",
+            "type": "process",
+            "command": "/usr/bin/cmake",
+            "args": [
+                "--build",
+                "build/linux",
+                "--target",
+                "socket_basic"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "dependsOn": "Configure CMake",
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "Build Client (Linux)",
+            "type": "process",
+            "command": "/usr/bin/cmake",
+            "args": [
+                "--build",
+                "build/linux",
+                "--target",
+                "client_basic"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "dependsOn": "Configure CMake",
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "Build Reactor (Linux)",
+            "type": "process",
+            "command": "/usr/bin/cmake",
+            "args": [
+                "--build",
+                "build/linux",
+                "--target",
+                "reactor_epoll"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "dependsOn": "Configure CMake",
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "Build SocketEpoll",
+            "type": "process",
+            "command": "/usr/bin/cmake",
+            "args": [
+                "--build",
+                "build/linux",
+                "--target",
+                "socket_epoll"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "dependsOn": "Configure CMake",
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "Run All Tests",
+            "type": "process",
+            "command": "/usr/bin/python3",
+            "args": [
+                "${workspaceFolder}/tests/server_tests.py"
+            ],
+            "dependsOn": "Build Server (Linux)",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true,
+                "focus": false,
+                "showReuseMessage": false
+            },
+            "group": "test",
+            "problemMatcher": []
+        },        
+        {
+            "label": "Configure CMake",
+            "type": "process",
+            "command": "/usr/bin/cmake",
+            "args": [
+                "-S",
+                ".",
+                "-B",
+                "build/linux",
+                "-DCMAKE_BUILD_TYPE=Debug",
+                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        }
+    ]
+}

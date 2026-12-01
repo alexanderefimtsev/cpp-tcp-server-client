@@ -1,0 +1,29 @@
+1. Half-close
+python3 - <<'PY'
+import socket
+
+with socket.create_connection(("127.0.0.1", 8080)) as s:
+    s.sendall(b"10 20 5000\n")
+    s.shutdown(socket.SHUT_WR)
+
+    with s.makefile("rb") as response:
+        print(response.read().decode())
+PY
+
+2. RST во время обработки
+python3 - <<'PY'
+import socket
+import struct
+import time
+
+s = socket.create_connection(("127.0.0.1", 8080))
+s.sendall(b"10 20 5000\n")
+
+time.sleep(1)
+
+s.setsockopt(socket.SOL_SOCKET,
+             socket.SO_LINGER,
+             struct.pack("ii", 1, 0))
+
+s.close()
+PY
