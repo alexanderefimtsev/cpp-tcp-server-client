@@ -1,7 +1,8 @@
 import socket
 import time
 import unittest
-
+from contextlib import ExitStack
+from test_reporter import TimestampTestResult
 
 HOST = "127.0.0.1"
 PORT = 8080
@@ -184,6 +185,127 @@ class ServerEpollTests(unittest.TestCase):
                     expected
                 )
 
+    # Цель: проверить соблюдение заданной задержки вычисления.
+    def test_processing_delay(self):
+        started = time.monotonic()
+
+        result = request(b"10 20 1000\n")
+
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(result, b"RESULT 200\n")
+        self.assertGreaterEqual(elapsed, 1.0)
+
+    # Цель: проверить одновременное выполнение задач тремя рабочими потоками.
+    def test_parallel_workers(self):
+        with ExitStack() as stack:
+            clients = [
+                stack.enter_context(connect())
+                for _ in range(3)
+            ]
+
+            started = time.monotonic()
+
+            for client in clients:
+                client.sendall(b"10 20 1200\n")
+
+            for client in clients:
+                self.assertEqual(
+                    receive_all(client),
+                    b"RESULT 200\n"
+                )
+
+            elapsed = time.monotonic() - started
+
+            self.assertLess(elapsed, 2.7)
+
+    # Цель: проверить позиции в очереди и порядок сообщений QUEUE и RESULT.
+    def test_queue_positions(self):
+        with ExitStack() as stack:
+            workers = [
+                stack.enter_context(connect())
+                for _ in range(3)
+            ]
+
+            # Занимаем все рабочие потоки.
+            for client in workers:
+                client.sendall(b"10 20 2000\n")
+
+            time.sleep(0.15)
+
+            # Первая задача в очереди.
+            client1 = stack.enter_context(connect())
+            reader1 = stack.enter_context(
+                client1.makefile("rb")
+            )
+
+            client1.sendall(b"7 8 100\n")
+
+            self.assertEqual(
+                reader1.readline(),
+                b"QUEUE 1\n"
+            )
+
+            # Вторая задача в очереди.
+            client2 = stack.enter_context(connect())
+            reader2 = stack.enter_context(
+                client2.makefile("rb")
+            )
+
+            client2.sendall(b"9 10 100\n")
+
+            self.assertEqual(
+                reader2.readline(),
+                b"QUEUE 2\n"
+            )
+
+            # Проверяем результаты первых трёх задач.
+            for client in workers:
+                self.assertEqual(
+                    receive_all(client),
+                    b"RESULT 200\n"
+                )
+
+            # Проверяем результаты задач из очереди.
+            self.assertEqual(
+                reader1.readline(),
+                b"RESULT 56\n"
+            )
+
+            self.assertEqual(
+                reader2.readline(),
+                b"RESULT 90\n"
+            )
+
+            # После RESULT сервер должен закрыть соединения.
+            self.assertEqual(reader1.read(), b"")
+            self.assertEqual(reader2.read(), b"")
+
+    # Цель: убедиться, что длительное вычисление не блокирует обработку других клиентов.
+    def test_event_loop_not_blocked(self):
+        with connect() as slow_client:
+            slow_client.sendall(b"10 20 2000\n")
+
+            time.sleep(0.1)
+
+            started = time.monotonic()
+
+            result = request(b"5 6 0\n")
+
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(result, b"RESULT 30\n")
+            self.assertLess(elapsed, 1.0)
+
+            self.assertEqual(
+                receive_all(slow_client),
+                b"RESULT 200\n"
+            )            
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    runner = unittest.TextTestRunner(
+        verbosity=0,
+        resultclass=TimestampTestResult
+    )
+
+    unittest.main(testRunner=runner)

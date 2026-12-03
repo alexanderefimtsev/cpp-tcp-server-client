@@ -84,6 +84,9 @@ target_link_libraries(reactor_epoll PRIVATE
 # ========================================
 add_executable(socket_epoll
     Socket/src/socket_epoll.cpp
+    Socket/src/TcpServer.cpp
+    Socket/src/EventLoop.cpp
+    Socket/src/ThreadPool.cpp
     Socket/src/ConnectionManager.cpp
     Reactor/src/EpollPoller.cpp
     Utility/src/my_utils.cpp

@@ -9,9 +9,14 @@
     "C_Cpp.default.compilerPath": "/usr/bin/g++",
     "C_Cpp.default.intelliSenseMode": "linux-gcc-arm64",
     "C_Cpp.default.cppStandard": "c++17",
+    "clangd.path": "/usr/bin/clangd-23",
     "clangd.arguments": [
         "--compile-commands-dir=${workspaceFolder}/build/linux",
         "--function-arg-placeholders=0"
-    ]
+    ],
+    "github.copilot.enable": {
+        "cpp": false
+    },
+    "github.copilot.nextEditSuggestions.enabled": false
 
 }

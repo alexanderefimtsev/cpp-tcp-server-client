@@ -2,3 +2,37 @@
 cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
 При необходимости перезапусти clangd.
+
+build incremental
+cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build/linux --target socket_epoll
+
+Как посмотреть фактическую команду линковки
+cat build/linux/CMakeFiles/socket_epoll.dir/link.txt
+
+Как принудительно пересобрать весь проект
+cmake --build build/linux --target socket_epoll --clean-first
+
+
+Как посмотреть все команды компиляции и линковки
+cmake --build build/linux --target socket_epoll --clean-first --verbose
+
+Запуск тестов
+Выполняем команды в корневом каталоге проекта внутри Dev Container.
+
+1. Пересобираем сервер:
+cmake --build build/linux --target socket_epoll
+
+2. В первом терминале запускаем сервер:
+./build/linux/socket_epoll
+
+3. Во втором терминале запускаем все 14 автотестов:
+python3 tests/server_epoll_tests.py
+
+Ожидаемый результат:
+----------------------------------------------------------------------
+Ran 14 tests
+
+OK
+Для запуска отдельного теста, например проверки фрагментированного запроса:
+python3 tests/server_epoll_tests.py ServerEpollTests.test_fragmented_request

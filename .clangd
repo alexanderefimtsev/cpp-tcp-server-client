@@ -1,2 +1,5 @@
+Completion:
+  ArgumentLists: Delimiters
+
 InlayHints:
   ParameterNames: false

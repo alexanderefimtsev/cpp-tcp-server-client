@@ -8,3 +8,7 @@ TabWidth: 4
 AccessModifierOffset: -4
 ColumnLimit: 160
 AllowShortEnumsOnASingleLine: false
+IndentCaseLabels: true
+PackConstructorInitializers: Never
+BreakConstructorInitializers: BeforeColon
+ConstructorInitializerIndentWidth: 4

@@ -57,8 +57,8 @@ int main() {
 	std::cout << "Rector & epoll\n";
 	int server_fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (server_fd < 0) {
-		int saved_err = errno;
-		Log("Cretate socket failed!", saved_err);
+		int saved_errno = errno;
+		Log("Cretate socket failed!", saved_errno);
 		return 1;
 	}
 

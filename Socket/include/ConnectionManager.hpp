@@ -5,6 +5,11 @@
 #include <string>
 #include <unordered_map>
 
+enum class ConnectionState {
+	Reading,
+	WaitingResult,
+	Writing
+};
 
 struct Connection {
 	uint64_t id = 0;
@@ -13,13 +18,14 @@ struct Connection {
 	std::string read_buffer;
 	std::string write_buffer;
 	std::size_t bytes_sent = 0;
+	ConnectionState state = ConnectionState::Reading;
 };
 
 class ConnectionManager {
 private:
 	IEventPoller& poller_;
 	std::unordered_map<uint64_t, Connection> connections_;
-	uint64_t next_connection_id_ = 1;
+	uint64_t next_connection_id_ = 2;
 
 public:
 	explicit ConnectionManager(IEventPoller& poller);
@@ -27,8 +33,10 @@ public:
 
 	uint64_t Add(int fd);
 	Connection* Find(uint64_t id);
-	int Modify(uint64_t id, uint64_t events);
+	int Modify(uint64_t id, uint32_t events);
 	void Remove(uint64_t id);
+
+	void RemoveWithLog(const std::string& message, uint64_t id, int error = -1);
 
 	ConnectionManager(const ConnectionManager&) = delete;
 	ConnectionManager(ConnectionManager&&) = delete;

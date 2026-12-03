@@ -54,7 +54,7 @@ void ConnectionManager::Remove(uint64_t id) {
 		Log("poller.Remove()", saved_errno);
 	}
 }
-int ConnectionManager::Modify(uint64_t id, uint64_t events) {
+int ConnectionManager::Modify(uint64_t id, uint32_t events) {
 	auto it = connections_.find(id);
 	if (it == connections_.end()) {
 		errno = ENOENT;
@@ -63,11 +63,14 @@ int ConnectionManager::Modify(uint64_t id, uint64_t events) {
 
 	Connection& conn = it->second;
 	if (poller_.Modify(conn.fd, events, conn.id) < 0) {
-		const int saved_errno = errno;
-		Log("poller.Modify()", saved_errno);
 		return -1;
 	}
 	conn.interest_events = events;
 
 	return 0;
+}
+
+void ConnectionManager::RemoveWithLog(const std::string& message, uint64_t id, int error) {
+	Remove(id);
+	Log(message, error);
 }
