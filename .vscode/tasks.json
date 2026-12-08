@@ -22,60 +22,6 @@
             ]
         },
         {
-            "label": "Build Server (Linux)",
-            "type": "process",
-            "command": "/usr/bin/cmake",
-            "args": [
-                "--build",
-                "build/linux",
-                "--target",
-                "socket_basic"
-            ],
-            "options": {
-                "cwd": "${workspaceFolder}"
-            },
-            "dependsOn": "Configure CMake",
-            "problemMatcher": [
-                "$gcc"
-            ]
-        },
-        {
-            "label": "Build Client (Linux)",
-            "type": "process",
-            "command": "/usr/bin/cmake",
-            "args": [
-                "--build",
-                "build/linux",
-                "--target",
-                "client_basic"
-            ],
-            "options": {
-                "cwd": "${workspaceFolder}"
-            },
-            "dependsOn": "Configure CMake",
-            "problemMatcher": [
-                "$gcc"
-            ]
-        },
-        {
-            "label": "Build Reactor (Linux)",
-            "type": "process",
-            "command": "/usr/bin/cmake",
-            "args": [
-                "--build",
-                "build/linux",
-                "--target",
-                "reactor_epoll"
-            ],
-            "options": {
-                "cwd": "${workspaceFolder}"
-            },
-            "dependsOn": "Configure CMake",
-            "problemMatcher": [
-                "$gcc"
-            ]
-        },
-        {
             "label": "Build SocketEpoll",
             "type": "process",
             "command": "/usr/bin/cmake",

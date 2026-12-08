@@ -1,43 +1,31 @@
 import socket
 import time
 import unittest
+
 from contextlib import ExitStack
+
+from server_fixture import (
+    MAX_REQUEST_SIZE,
+    connect,
+    request,
+    receive_all,
+    abort_connection,
+    running_server,
+    stop_existing_server
+)
+
 from test_reporter import TimestampTestResult
-
-HOST = "127.0.0.1"
-PORT = 8080
-TIMEOUT = 3
-MAX_REQUEST_SIZE = 1024
-
-
-def connect():
-    return socket.create_connection(
-        (HOST, PORT),
-        timeout=TIMEOUT
-    )
-
-
-def receive_all(sock):
-    result = bytearray()
-
-    while True:
-        data = sock.recv(4096)
-
-        if not data:
-            break
-
-        result.extend(data)
-
-    return bytes(result)
-
-
-def request(data):
-    with connect() as sock:
-        sock.sendall(data)
-        return receive_all(sock)
 
 
 class ServerEpollTests(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        stop_existing_server()
+
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(running_server(3))
 
     def assert_rejected(self, sock):
         try:
@@ -300,7 +288,207 @@ class ServerEpollTests(unittest.TestCase):
             self.assertEqual(
                 receive_all(slow_client),
                 b"RESULT 200\n"
-            )            
+            )
+
+
+    # Цель: проверить удаление отменённой задачи из очереди
+    # и корректность позиции следующей задачи.
+    def test_cancel_queued_task(self):
+        with ExitStack() as stack:
+            workers = [
+                stack.enter_context(connect())
+                for _ in range(3)
+            ]
+
+            # Занимаем все рабочие потоки.
+            for client in workers:
+                client.sendall(b"10 20 2000\n")
+
+            time.sleep(0.1)
+
+            cancelled_client = stack.enter_context(connect())
+            cancelled_client.sendall(b"7 8 4000\n")
+
+            self.assertEqual(
+                cancelled_client.recv(1024),
+                b"QUEUE 1\n"
+            )
+
+            # Принудительно разрываем соединение.
+            abort_connection(cancelled_client)
+
+            time.sleep(0.1)
+
+            # Отправляем следующую задачу.
+            next_client = stack.enter_context(connect())
+            next_client.sendall(b"9 10 100\n")
+
+            reader = stack.enter_context(
+                next_client.makefile("rb")
+            )
+
+            self.assertEqual(
+                reader.readline(),
+                b"QUEUE 1\n"
+            )
+
+            for client in workers:
+                self.assertEqual(
+                    receive_all(client),
+                    b"RESULT 200\n"
+                )
+
+            self.assertEqual(
+                reader.readline(),
+                b"RESULT 90\n"
+            )
+
+            self.assertEqual(reader.read(), b"")
+
+    # Цель: проверить досрочное освобождение рабочего потока
+    # при отмене выполняемой задачи.
+    def test_cancel_active_task(self):
+        with ExitStack() as stack:
+            workers = [
+                stack.enter_context(connect())
+                for _ in range(3)
+            ]
+
+            for client in workers:
+                client.sendall(b"10 20 2500\n")
+
+            time.sleep(0.1)
+
+            next_client = stack.enter_context(connect())
+            next_client.sendall(b"7 8 100\n")
+
+            reader = stack.enter_context(
+                next_client.makefile("rb")
+            )
+
+            self.assertEqual(
+                reader.readline(),
+                b"QUEUE 1\n"
+            )
+
+            time.sleep(0.1)
+
+            started = time.monotonic()
+
+            # Отменяем одну из выполняемых задач.
+            abort_connection(workers[0])
+
+            self.assertEqual(
+                reader.readline(),
+                b"RESULT 56\n"
+            )
+
+            elapsed = time.monotonic() - started
+
+            # Не должны ждать окончания исходной задержки.
+            self.assertLess(elapsed, 1.5)
+
+            self.assertEqual(reader.read(), b"")
+
+            # Остальные задачи не должны быть отменены.
+            for client in workers[1:]:
+                self.assertEqual(
+                    receive_all(client),
+                    b"RESULT 200\n"
+                )
+
+    # Цель: убедиться, что Half-Close не приводит
+    # к отмене выполняемой задачи.
+    def test_half_close_with_delay(self):
+        with connect() as client:
+            client.sendall(b"10 20 1000\n")
+
+            client.shutdown(socket.SHUT_WR)
+
+            self.assertEqual(
+                receive_all(client),
+                b"RESULT 200\n"
+            )
+
+    # Цель: проверить закрытие неактивного соединения
+    # по истечении тайм-аута получения запроса.
+    def test_idle_client_timeout(self):
+        with connect() as client:
+            client.settimeout(6.0)
+
+            started = time.monotonic()
+
+            result = receive_all(client)
+
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(result, b"")
+            self.assertGreaterEqual(elapsed, 2.8)
+            self.assertLess(elapsed, 4.5)
+
+    # Цель: проверить, что получение фрагментов запроса
+    # не продлевает абсолютный тайм-аут.
+    def test_absolute_read_timeout(self):
+        with connect() as client:
+            client.settimeout(6.0)
+
+            started = time.monotonic()
+
+            client.sendall(b"10 ")
+
+            time.sleep(1.0)
+            client.sendall(b"20 ")
+
+            time.sleep(1.0)
+            client.sendall(b"100")
+
+            result = receive_all(client)
+
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(result, b"")
+            self.assertGreaterEqual(elapsed, 2.8)
+            self.assertLess(elapsed, 4.5)
+
+    # Цель: проверить обработку тайм-аутов
+    # при регулярном поступлении запросов от других клиентов.
+    def test_timeout_under_activity(self):
+        with connect() as idle_client:
+            idle_client.settimeout(6.0)
+
+            started = time.monotonic()
+
+            while time.monotonic() - started < 3.4:
+                self.assertEqual(
+                    request(b"5 6 0\n"),
+                    b"RESULT 30\n"
+                )
+
+                time.sleep(0.02)
+
+            result = receive_all(idle_client)
+
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(result, b"")
+            self.assertLess(elapsed, 4.5)
+
+    # Цель: убедиться, что тайм-аут чтения
+    # не прерывает выполнение принятой задачи.
+    def test_long_processing_delay(self):
+        with connect() as client:
+            client.settimeout(6.0)
+
+            started = time.monotonic()
+
+            client.sendall(b"10 20 4000\n")
+
+            result = receive_all(client)
+
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(result, b"RESULT 200\n")
+            self.assertGreaterEqual(elapsed, 4.0)
 
 if __name__ == "__main__":
     runner = unittest.TextTestRunner(

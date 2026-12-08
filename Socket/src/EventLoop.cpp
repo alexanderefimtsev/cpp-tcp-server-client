@@ -1,23 +1,44 @@
 
 #include "EventLoop.hpp"
 #include "ConnectionManager.hpp"
-#include "my_utils.hpp"
+#include "IEventPoller.hpp"
+#include "ServerConstants.hpp"
+#include "Task.hpp"
+#include "UniqueFd.hpp"
+#include "Utils.hpp"
+#include "WorkerPool.hpp"
+#include <algorithm>
 #include <cerrno>
+#include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <sstream>
+#include <string>
+#include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <utility>
 
-EventLoop::EventLoop(int server_fd, IEventPoller& poller, ConnectionManager& connections, ThreadPool& thread_pool)
+namespace {
+bool IsWouldBlock(int error) noexcept { return error == EAGAIN || error == EWOULDBLOCK; }
+} // namespace
+
+EventLoop::EventLoop(int server_fd, int signal_fd, IEventPoller& poller, ConnectionManager& connections, WorkerPool& worker_pool)
     : server_fd_(server_fd),
+      signal_fd_(signal_fd),
       poller_(poller),
       connections_(connections),
-      thread_pool_(thread_pool) {}
+      worker_pool_(worker_pool) {}
 
 int EventLoop::Run() {
 	Event events[MAX_EVENTS];
 	while (true) {
-		int nfds = poller_.Wait(events, MAX_EVENTS, -1);
+		worker_pool_.RethrowWorkerError();
+
+		int timeout = connections_.GetReadWaitTimeout();
+
+		timeout = timeout < 0 ? MAX_EPOLL_TIMEOUT_MS : std::min(timeout, MAX_EPOLL_TIMEOUT_MS);
+		int nfds = poller_.Wait(events, MAX_EVENTS, timeout);
 		if (nfds == -1) {
 			const int saved_errno = errno;
 			if (saved_errno != EINTR) {
@@ -26,50 +47,35 @@ int EventLoop::Run() {
 			}
 			continue;
 		}
+
+		worker_pool_.RethrowWorkerError();
+
+		HandleTimeouts();
 		for (int i = 0; i < nfds; ++i) {
 			const Event& event = events[i];
-
-			if (event.id == LISTEN_ID) {
-				if (event.events & (EVENT_ERROR | EVENT_HUP)) {
-					Log("Listening socket failure");
-					return 1;
-				}
-
-				if (!(event.events & EVENT_READ)) {
-					continue;
-				}
-                HandleAccept();
-
-			} else if (event.id == THREAD_POOL_ID) {
-				if (event.events & (EVENT_ERROR | EVENT_HUP)) {
-					Log("ThreadPool eventfd failure");
-					return 1;
-				}
-				if (event.events & EVENT_READ) {
-					if (!HandleThreadPoolResults()) {
-						return 1;
-					}
-				}
-
-			} else {
-				HandleClientEvent(event);
+			auto rc = DispatchEvent(event);
+			if (rc == EventResult::Error) {
+				return 1;
+			} else if (rc == EventResult::Shutdown) {
+				return 0;
 			}
 		}
 	}
-	return 0; }
+	return 0;
+}
 
 void EventLoop::HandleAccept() {
 	// Приём новых соединений
-	int client_fd = accept4(server_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
-	if (client_fd < 0) {
+	UniqueFd client_fd(accept4(server_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
+	if (!client_fd) {
 		const int saved_errno = errno;
-		if (saved_errno == EINTR || saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
+		if (saved_errno == EINTR || IsWouldBlock(saved_errno)) {
 			return;
 		}
 		Log("accept4()", saved_errno);
 		return;
 	}
-	uint64_t id = connections_.Add(client_fd);
+	uint64_t id = connections_.Add(std::move(client_fd));
 	if (id == 0) {
 		const int saved_errno = errno;
 		Log("connections.Add()", saved_errno);
@@ -84,7 +90,7 @@ void EventLoop::HandleClientEvent(const Event& event) {
 		return;
 	}
 	if (event.events & EVENT_ERROR) {
-		connections_.Remove(event.id);
+		RemoveConnection(event.id);
 		return;
 	}
 
@@ -98,7 +104,7 @@ void EventLoop::HandleClientEvent(const Event& event) {
 		case ConnectionState::WaitingResult:
 		case ConnectionState::Writing:
 			if (event.events & EVENT_HUP) {
-				connections_.Remove(event.id);
+				RemoveConnection(event.id);
 				break;
 			}
 
@@ -109,58 +115,126 @@ void EventLoop::HandleClientEvent(const Event& event) {
 	}
 }
 
+EventLoop::EventResult EventLoop::DispatchEvent(const Event& event) {
+	if (event.id == LISTEN_ID) {
+		if (event.events & (EVENT_ERROR | EVENT_HUP)) {
+			Log("Listening socket failure");
+			return EventResult::Error;
+		}
+
+		if (!(event.events & EVENT_READ)) {
+			return EventResult::Continue;
+		}
+		HandleAccept();
+
+	} else if (event.id == WORKER_POOL_ID) {
+		if (event.events & (EVENT_ERROR | EVENT_HUP)) {
+			Log("WorkerPool eventfd failure");
+			return EventResult::Error;
+		}
+		if (event.events & EVENT_READ) {
+			if (!HandleWorkerPoolResults()) {
+				return EventResult::Error;
+			}
+		}
+	} else if (event.id == SIGNAL_ID) {
+		if (event.events & (EVENT_ERROR | EVENT_HUP)) {
+			Log("Signal failure");
+			return EventResult::Error;
+		}
+		if (event.events & EVENT_READ) {
+			return HandleSignal();
+		}
+	} else {
+		HandleClientEvent(event);
+	}
+	return EventResult::Continue;
+}
+
+EventLoop::EventResult EventLoop::HandleSignal() {
+	signalfd_siginfo sfdi{};
+	while (true) {
+		ssize_t received = read(signal_fd_, &sfdi, sizeof(sfdi));
+		if (received == static_cast<ssize_t>(sizeof(sfdi))) {
+			if (sfdi.ssi_signo == SIGINT) {
+				Log("SIGINT received. Shutting down server.");
+				break;
+			} else if (sfdi.ssi_signo == SIGTERM) {
+				Log("SIGTERM received. Shutting down server.");
+				break;
+			}
+			return EventResult::Continue;
+		} else if (received == -1) {
+			const int saved_errno = errno;
+			if (saved_errno == EINTR) {
+				continue;
+			} else if (IsWouldBlock(saved_errno)) {
+				return EventResult::Continue;
+			}
+			Log("EventLoop::HandleSignal()", saved_errno);
+			return EventResult::Error;
+		} else {
+			Log("Unexpected total count of bytes received");
+			return EventResult::Error;
+		}
+	}
+	return EventResult::Shutdown;
+}
+
+void EventLoop::HandleRequest(Connection& conn) {
+	Task task{};
+	if (!PrepareTask(conn, task)) {
+		RemoveConnection(conn.id, "Invalid request");
+		return;
+	}
+
+	conn.state = ConnectionState::WaitingResult;
+	if (!ModifyOrRemove(conn.id, 0)) {
+		return;
+	}
+
+	std::size_t position = worker_pool_.Submit(task);
+	if (position > 0) {
+		conn.write_buffer = "QUEUE " + std::to_string(position) + "\n";
+		conn.bytes_sent = 0;
+		HandleWrite(conn);
+	}
+}
+
 void EventLoop::HandleRead(Connection& conn) {
 	char buffer[MAX_REQUEST_SIZE];
 	while (true) {
-		ssize_t received = recv(conn.fd, buffer, sizeof(buffer), 0);
+		ssize_t received = recv(conn.fd.get(), buffer, sizeof(buffer), 0);
 		if (received > 0) {
 			conn.read_buffer.append(buffer, received);
 			auto pos = conn.read_buffer.find('\n');
 
 			if (pos != std::string::npos) {
 				if (pos > MAX_REQUEST_SIZE) {
-					connections_.RemoveWithLog("Message too long", conn.id);
+					RemoveConnection(conn.id, "Message too long");
 					return;
 				}
 
 				conn.read_buffer.erase(pos);
-				Task task{};
-				if (!PrepareTask(conn, task)) {
-					connections_.RemoveWithLog("Invalid request", conn.id);
-					return;
-				}
-
-				conn.state = ConnectionState::WaitingResult;
-				if (connections_.Modify(conn.id, 0) < 0) {
-					const int saved_errno = errno;
-					connections_.RemoveWithLog("connections.Modify()", conn.id, saved_errno);
-					return;
-				}
-
-				std::size_t position = thread_pool_.Submit(task);
-				if (position > 0) {
-					conn.write_buffer = "QUEUE " + std::to_string(position) + "\n";
-					conn.bytes_sent = 0;
-					HandleWrite(conn);
-                }
+				HandleRequest(conn);
 				return;
 			}
 
 			if (conn.read_buffer.size() > MAX_REQUEST_SIZE) {
-				connections_.RemoveWithLog("Message too long", conn.id);
+				RemoveConnection(conn.id, "Message too long");
 				return;
 			}
 		} else if (received == 0) {
-			connections_.RemoveWithLog("Connection closed before complete request", conn.id);
+			RemoveConnection(conn.id, "Connection closed before complete request");
 			return;
 		} else {
 			const int saved_errno = errno;
 			if (saved_errno == EINTR) {
 				continue;
-			} else if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
+			} else if (IsWouldBlock(saved_errno)) {
 				return;
 			} else {
-				connections_.RemoveWithLog("HandleRead()", conn.id, saved_errno);
+				RemoveConnection(conn.id, "HandleRead()", saved_errno);
 				return;
 			}
 		}
@@ -169,64 +243,66 @@ void EventLoop::HandleRead(Connection& conn) {
 
 void EventLoop::HandleWrite(Connection& conn) {
 	while (conn.bytes_sent < conn.write_buffer.size()) {
-		ssize_t sent = send(conn.fd, conn.write_buffer.data() + conn.bytes_sent, conn.write_buffer.size() - conn.bytes_sent, 0);
+		ssize_t sent = ::send(conn.fd.get(), conn.write_buffer.data() + conn.bytes_sent, conn.write_buffer.size() - conn.bytes_sent, MSG_NOSIGNAL);
 
 		if (sent > 0) {
 			conn.bytes_sent += sent;
 			continue;
 		} else if (sent == 0) {
-			connections_.Remove(conn.id);
+			RemoveConnection(conn.id);
 			return;
 		} else {
 			const int saved_errno = errno;
 			if (saved_errno == EINTR) {
 				continue;
-			} else if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
-				if (connections_.Modify(conn.id, EVENT_WRITE) < 0) {
-					const int modify_errno = errno;
-					connections_.RemoveWithLog("connections.Modify()", conn.id, modify_errno);
-				}
+			} else if (IsWouldBlock(saved_errno)) {
+				ModifyOrRemove(conn.id, EVENT_WRITE);
 				return;
 			} else {
-				connections_.RemoveWithLog("HandleWrite()", conn.id, saved_errno);
+				RemoveConnection(conn.id, "HandleWrite()", saved_errno);
 				return;
 			}
 		}
 	}
+	FinishWrite(conn);
+}
+
+void EventLoop::FinishWrite(Connection& conn) {
 	if (conn.state == ConnectionState::WaitingResult) {
 		conn.write_buffer.clear();
 		conn.bytes_sent = 0;
-		if (connections_.Modify(conn.id, 0) < 0) {
-			const int modify_errno = errno;
-			connections_.RemoveWithLog("connections.Modify()", conn.id, modify_errno);
-		}
+		ModifyOrRemove(conn.id, 0);
 	} else {
-		connections_.Remove(conn.id);
+		RemoveConnection(conn.id);
 	}
 }
 
-bool EventLoop::HandleThreadPoolResults() {
+bool EventLoop::HandleWorkerPoolResults() {
 	uint64_t value = 0;
 	while (true) {
-		ssize_t received = read(thread_pool_.GetEventFd(), &value, sizeof(value));
+		ssize_t received = read(worker_pool_.GetEventFd(), &value, sizeof(value));
 		if (received == static_cast<ssize_t>(sizeof(value))) {
 			break;
 		} else if (received == -1) {
 			const int saved_errno = errno;
 			if (saved_errno == EINTR) {
 				continue;
-			} else if (saved_errno == EAGAIN) {
+			} else if (IsWouldBlock(saved_errno)) {
 				break;
 			}
-			Log("HandleThreadPoolResults()", saved_errno);
+			Log("HandleWorkerPoolResults()", saved_errno);
 		} else {
 			Log("Unexpected total count of bytes received");
 		}
 		return false;
 	}
 
-	auto results = thread_pool_.TakeResults();
+	worker_pool_.RethrowWorkerError();
+
+	auto results = worker_pool_.TakeResults();
 	while (!results.empty()) {
+		worker_pool_.RethrowWorkerError();
+
 		TaskResult result = results.front();
 		results.pop();
 		Connection* conn_ptr = connections_.Find(result.connection_id);
@@ -265,5 +341,39 @@ bool EventLoop::PrepareTask(const Connection& conn, Task& task) {
 	task.first = first;
 	task.second = second;
 	task.delay_ms = delay_ms;
+	return true;
+}
+
+void EventLoop::RemoveConnection(uint64_t id, const std::string& message, int error) {
+	Connection* conn_ptr = connections_.Find(id);
+	if (conn_ptr == nullptr) {
+		return;
+	}
+
+	Connection& conn = *conn_ptr;
+	if (conn.state == ConnectionState::WaitingResult) {
+		worker_pool_.Cancel(id);
+	}
+
+	if (message.empty()) {
+		connections_.Remove(id);
+	} else {
+		connections_.RemoveWithLog(message, id, error);
+	}
+}
+
+void EventLoop::HandleTimeouts() {
+	auto expired = connections_.GetExpiredReadConnections();
+	for (const auto& conn_id : expired) {
+		RemoveConnection(conn_id, "Request timeout");
+	}
+}
+
+bool EventLoop::ModifyOrRemove(uint64_t id, uint32_t events) {
+	if (connections_.Modify(id, events) < 0) {
+		const int saved_errno = errno;
+		RemoveConnection(id, "connections.Modify()", saved_errno);
+		return false;
+	}
 	return true;
 }

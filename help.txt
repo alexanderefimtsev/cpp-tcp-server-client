@@ -17,22 +17,59 @@ cmake --build build/linux --target socket_epoll --clean-first
 Как посмотреть все команды компиляции и линковки
 cmake --build build/linux --target socket_epoll --clean-first --verbose
 
-Запуск тестов
-Выполняем команды в корневом каталоге проекта внутри Dev Container.
 
-1. Пересобираем сервер:
-cmake --build build/linux --target socket_epoll
+# проверка именование классов, структур, перечислений, параметров, локальных переменных и приватных полей.
+set -o pipefail
+find Socket/src Reactor/src Utility/src -name '*.cpp' -print0 |
+    xargs -0 clang-tidy \
+        -p build/linux \
+        --checks='-*,readability-identifier-naming' \
+        --header-filter='.*(Socket|Reactor|Utility)/include/.*' \
+        --config='{
+            CheckOptions: {
+                readability-identifier-naming.ClassCase: CamelCase,
+                readability-identifier-naming.StructCase: CamelCase,
+                readability-identifier-naming.EnumCase: CamelCase,
+                readability-identifier-naming.ParameterCase: lower_case,
+                readability-identifier-naming.LocalVariableCase: lower_case,
+                readability-identifier-naming.PrivateMemberCase: lower_case,
+                readability-identifier-naming.PrivateMemberSuffix: "_"
+            }
+        }' 2>&1 | tee naming_check.log
 
-2. В первом терминале запускаем сервер:
-./build/linux/socket_epoll
 
-3. Во втором терминале запускаем все 14 автотестов:
-python3 tests/server_epoll_tests.py
+# Автоматическое форматирование
+set -o pipefail
+(
+    clang-format --version || exit 1
 
-Ожидаемый результат:
-----------------------------------------------------------------------
-Ran 14 tests
+    if [[ ! -f .clang-format && ! -f _clang-format ]]; then
+        echo "ERROR: Project clang-format configuration not found"
+        exit 1
+    fi
 
-OK
-Для запуска отдельного теста, например проверки фрагментированного запроса:
-python3 tests/server_epoll_tests.py ServerEpollTests.test_fragmented_request
+    echo "========== FORMATTING =========="
+    find Socket Reactor Utility -type f \
+        \( -name '*.cpp' -o -name '*.hpp' \) \
+        -print0 | xargs -0 -r clang-format -i -style=file || exit 1
+
+    echo "========== FORMAT CHECK =========="
+    find Socket Reactor Utility -type f \
+        \( -name '*.cpp' -o -name '*.hpp' \) \
+        -print0 | xargs -0 -r clang-format \
+        -style=file --dry-run --Werror || exit 1
+
+    echo "========== GIT DIFF CHECK =========="
+    git diff --check || exit 1
+    git diff --stat
+
+    echo "========== ALL CHECKS PASSED =========="
+) 2>&1 | tee format_check.log
+
+#Удаление лишних пробелов в строке
+sed -i 's/[[:blank:]]*$//' \
+    .devcontainer/Dockerfile \
+    tests/server_epoll_tests.py
+
+git diff --check
+git diff --stat

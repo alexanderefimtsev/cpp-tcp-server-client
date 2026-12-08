@@ -12,3 +12,6 @@ IndentCaseLabels: true
 PackConstructorInitializers: Never
 BreakConstructorInitializers: BeforeColon
 ConstructorInitializerIndentWidth: 4
+BinPackArguments: false
+AllowAllArgumentsOnNextLine: false
+PenaltyBreakAssignment: 1000

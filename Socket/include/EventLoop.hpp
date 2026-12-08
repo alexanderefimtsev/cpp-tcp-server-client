@@ -2,34 +2,47 @@
 
 #include "ConnectionManager.hpp"
 #include "IEventPoller.hpp"
-#include "ThreadPool.hpp"
-#include <cstddef>
+#include "WorkerPool.hpp"
+
 #include <cstdint>
-
-constexpr int MAX_EVENTS = 64;
-constexpr std::size_t MAX_REQUEST_SIZE = 1024;
-
-constexpr uint64_t LISTEN_ID = 0;
-constexpr uint64_t THREAD_POOL_ID = 1;
+#include <string>
 
 class EventLoop {
 private:
+	enum class EventResult {
+		Continue,
+		Shutdown,
+		Error
+	};
+
 	int server_fd_;
+	int signal_fd_;
+
 	IEventPoller& poller_;
 	ConnectionManager& connections_;
-	ThreadPool& thread_pool_;
+	WorkerPool& worker_pool_;
 
 	void HandleAccept();
 	void HandleClientEvent(const Event& event);
+	EventResult HandleSignal();
+	EventResult DispatchEvent(const Event& event);
+	void HandleRequest(Connection& conn);
 
 	void HandleRead(Connection& conn);
-	void HandleWrite(Connection& conn);
 
-	bool HandleThreadPoolResults();
+	void HandleWrite(Connection& conn);
+	void FinishWrite(Connection& conn);
+
+	bool HandleWorkerPoolResults();
+	void HandleTimeouts();
 
 	bool PrepareTask(const Connection& conn, Task& task);
 
+	void RemoveConnection(uint64_t id, const std::string& message = "", int error = -1);
+
+	bool ModifyOrRemove(uint64_t id, uint32_t events);
+
 public:
-	EventLoop(int server_fd, IEventPoller& poller, ConnectionManager& connections, ThreadPool& thread_pool);
+	EventLoop(int server_fd, int signal_fd, IEventPoller& poller, ConnectionManager& connections, WorkerPool& worker_pool);
 	int Run();
 };

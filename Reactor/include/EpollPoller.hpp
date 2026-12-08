@@ -1,12 +1,13 @@
 #pragma once
 #include "IEventPoller.hpp"
+#include "UniqueFd.hpp"
 #include <cstdint>
 #include <sys/epoll.h>
 #include <vector>
 
 class EpollPoller : public IEventPoller {
 private:
-	int epoll_fd = -1;
+	UniqueFd epoll_fd_;
 	std::vector<epoll_event> epoll_events_;
 
 	static uint32_t ToEpollEvents(uint32_t events);
@@ -14,13 +15,12 @@ private:
 
 public:
 	explicit EpollPoller(int maxevents = 64);
-	~EpollPoller() override;
+	~EpollPoller() override = default;
 
 	int Add(int fd, uint32_t events, uint64_t id) override;
 	int Modify(int fd, uint32_t events, uint64_t id) override;
 	int Remove(int fd) override;
 	int Wait(Event* events, int maxevents, int timeout) override;
-	
 
 	EpollPoller(const EpollPoller& other) = delete;
 	EpollPoller& operator=(const EpollPoller& other) = delete;

@@ -3,3 +3,12 @@ build/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Test and diagnostic logs
+*.log
+
+# Temporary source archive
+/test_infrastructure_sources.tar.gz
+
+# Previous test output
+/autotest.txt

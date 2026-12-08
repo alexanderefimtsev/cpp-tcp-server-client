@@ -1,5 +1,9 @@
 {
     "debug.terminal.clearBeforeReusing": true,
+    "cmake.cmakePath": "/usr/bin/cmake",
+    "cmake.generator": "Unix Makefiles",
+    "cmake.modifyLists.addNewSourceFiles": "ask",
+    "cmake.modifyLists.removeDeletedSourceFiles": "ask",
     "remote.portsAttributes": {
         "8080": {
             "onAutoForward": "ignore"

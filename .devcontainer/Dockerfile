@@ -27,3 +27,6 @@ RUN mkdir -p /etc/apt/keyrings && \
 RUN apt-get update && \
     apt-get install -y --no-install-recommends clangd-23 && \
     rm -rf /var/lib/apt/lists/*
+
+RUN sudo apt update && sudo apt install -y clang-tidy  && \
+    sudo apt install -y clang-format
