@@ -80,6 +80,19 @@ The server binds to all IPv4 interfaces on TCP port **8080**. Use a trusted loca
 
 Stop the server with Ctrl+C or send `SIGTERM` to its process. Stop any manually started instance before running automated tests.
 
+### Shutdown behavior
+
+Ctrl+C normally sends `SIGINT` to the foreground process. Both `SIGINT` and `SIGTERM` are received through `signalfd`; the event loop returns and resource cleanup begins.
+
+During `WorkerPool` cleanup:
+
+- `stopping_` is set under the mutex, and queued tasks are removed without being executed.
+- Both condition variables are notified. Idle workers wake up, and workers waiting for `delay_ms` stop waiting when they observe the shutdown flag.
+- Cancellation is cooperative: threads are not forcibly terminated. A multiplication already in progress may finish; the worker checks `stopping_` before publishing its result and discards the result if shutdown has begun.
+- Every joinable worker thread is joined before the pool is destroyed. RAII then releases owned resources.
+
+Here, `join()` means waiting for a worker thread to exit after the stop request; it does **not** mean processing all queued tasks to completion. The server does not guarantee a response to every accepted request during shutdown.
+
 ### Default configuration
 
 The constants are defined in [`Socket/include/ServerConstants.hpp`](Socket/include/ServerConstants.hpp).
