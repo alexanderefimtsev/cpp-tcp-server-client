@@ -14,6 +14,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(THREADS_PREFER_PTHREAD_FLAG TRUE)
 find_package(Threads REQUIRED)
 
+# Поиск Boost (заголовочные библиотеки)
+find_package(Boost 1.83 REQUIRED CONFIG)
+message(STATUS "Boost version: ${Boost_VERSION}")
+
 # ========================================
 # SOCKET_EPOLL
 # ========================================
@@ -38,6 +42,13 @@ target_compile_options(socket_epoll PRIVATE -Wall -Wextra)
 
 target_link_libraries(socket_epoll PRIVATE Threads::Threads)
 
+# ========================================
+# BOOST ASIO INTRO (учебный пример)
+# ========================================
+add_executable(boost_asio_intro examples/boost_asio_intro.cpp)
+
+target_compile_options(boost_asio_intro PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(boost_asio_intro PRIVATE Boost::headers Threads::Threads)
 
 # ========================================
 # AUTOMATED TESTS

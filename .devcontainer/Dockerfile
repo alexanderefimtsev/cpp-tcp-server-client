@@ -14,6 +14,7 @@ RUN apt-get update && \
     clang-format \
     ca-certificates \
     curl \
+    libboost-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Подключение официального репозитория LLVM 23
